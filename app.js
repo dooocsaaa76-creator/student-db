@@ -626,6 +626,8 @@ function rebuildExt(){
     if (hit && hit.kind === '재원') { activeHidden++; continue; }        // 재원생은 외부생 DB에서 제외
     let x = l ? {...r, '설명회': l['설명회'], '신청일': l['신청일'], _base: r} : r;
     if (hit) { if (x === r) x = {...r, _base: r}; asWithdrawn(x, hit.st); }
+    // 최근 신청서의 학교가 현재 학년에 맞으면 학교 갱신 (신청서를 웹에서 고친 학교가 있으면 그 값)
+    if (l) { const le = (S.leadEdits || {})[leadId(l)]; upgradeSchool(x, (le && le.school) || l['학교'], l['신청일'], hit && hit.kind === '퇴원' ? hit.st : null); }
     rows.push(x);
   }
   // 설명회 신청자 웹 보정값 (구글시트 원본은 그대로, 동기화돼도 유지)
@@ -635,7 +637,7 @@ function rebuildExt(){
     if (hit && hit.kind === '재원') { activeHidden++; continue; }
     if (!e && !hit) { leads.push(l); continue; }
     const x = {...l};
-    if (hit) asWithdrawn(x, hit.st);
+    if (hit) { asWithdrawn(x, hit.st); upgradeSchool(x, l['학교'], l['신청일'], hit.st); }
     if (!e) { leads.push(x); continue; }
     x._edited = true;
     if (e.grade) { x['학년'] = e.grade + ' (웹 수정)'; x._lv = e._lv; x._yr = e._yr; }
@@ -654,11 +656,26 @@ function rebuildExt(){
   });
   EXT_ALL = [...rows, ...leads, ...wdRows];
   S.activeHidden = activeHidden; S.withdrawnShown = wdUsed.size + wdRows.length;
+  S.schoolUpgraded = EXT_ALL.filter(r => r._origSchool).length;
   inferRegionsBySchool();
   if (regionIsDefault) regionSel = defaultRegionSel();
 }
 function setRowRegion(x, region){ const [sd, gu] = region.split(' '); x._region = region; x['시도'] = sd; if (gu) x['시군구'] = gu; }
 // 학교 이름 정규화: 서원초등학교/서원초 → 서원초, 동덕여자중학교/동덕여중 → 동덕여중
+// 같은 학생인데 학교가 다를 때: 최근 신청서의 학교가 현재 학년의 학교급(초·중·고)에 맞으면 그 학교로 갱신
+//  · 신청서 학교가 학년과 안 맞으면(예: 지금 중2인데 초등학교) 그대로
+//  · 퇴원생은 퇴원한 뒤에 들어온 신청서일 때만 (퇴원 당시 학교는 배치생 리스트가 정확)
+//  · 저장하지 않고 화면·다운로드에만 적용 (원래 학교는 _origSchool)
+const schoolBand = s => { const t = String(s || '').replace(/\(.*?\)/g, '').replace(/\s/g, ''); return /(초|초등학교|초교)$/.test(t) ? 1 : /(중|중학교)$/.test(t) ? 2 : /(고|고등학교|고교)$/.test(t) ? 3 : 0; };
+const lvSchoolBand = lv => lv == null ? 0 : lv <= 6 ? 1 : lv <= 9 ? 2 : lv <= 12 ? 3 : 0;
+function upgradeSchool(x, newer, when, st){
+  if (!newer || schoolKey(newer) === schoolKey(x['학교'])) return;
+  if (st && (!when || when < (st.withdrawnAt || ''))) return;
+  const want = lvSchoolBand(extLevel(x)), cur = schoolBand(x['학교']), nw = schoolBand(newer);
+  if (want && nw && nw !== want) return;
+  if (want && !nw && cur === want) return;
+  x._origSchool = x['학교'] || '(없음)'; x['학교'] = newer; x._schoolFrom = when || '신청서';
+}
 const schoolKey = s => String(s||'').replace(/\s/g,'').replace(/등학교$/,'').replace(/학교$/,'').replace(/여자/,'여');
 // 지역이 없는 학생은 학교 이름으로 지역 추정 (외부생 DB 안에서 같은 학교 학생들의 지역이 80% 이상 한 곳일 때만)
 function inferRegionsBySchool(){
@@ -907,7 +924,7 @@ function renderExternal(){
   const gCount = {}; rows.forEach(r => { const k = extGradeKey(r); gCount[k] = (gCount[k]||0)+1; });
   const rCount = {}; rows.forEach(r => { const k = r._region || '__none'; rCount[k] = (rCount[k]||0)+1; });
   const withRegion = rows.length - (rCount.__none||0);
-  $('#eStats').innerHTML = !extLoaded ? '' : `<div class="stat"><b>${rows.length.toLocaleString()}</b>건 외부생 DB</div><div class="stat"><b>${withRegion.toLocaleString()}</b>건 지역 입력됨${S.regionGuessCount ? ` <span class="muted">(학교로 추정 ${S.regionGuessCount.toLocaleString()}건 포함)</span>` : ''}</div>${gCount['미분류']?`<div class="stat warn"><b>${gCount['미분류']}</b>건 학년 미분류</div>`:''}<div class="stat"><b>${S.leads.length.toLocaleString()}</b>건 설명회·입학고사 신청 <span class="muted">(구글시트 자동 연동${S.leadsMeta?.lastSync ? ' · ' + new Date(S.leadsMeta.lastSync).toLocaleString('ko-KR') : ' · 아직 연동 전'})</span></div><div class="stat"><b>${Object.keys(S.optOut).length}</b>건 수신거부 번호 (자동 제외)</div>${S.withdrawnShown ? `<div class="stat"><b>${S.withdrawnShown.toLocaleString()}</b>명 퇴원생 포함</div>` : ''}${S.activeHidden ? `<div class="stat"><b>${S.activeHidden.toLocaleString()}</b>건 재원생이라 제외</div>` : ''}`;
+  $('#eStats').innerHTML = !extLoaded ? '' : `<div class="stat"><b>${rows.length.toLocaleString()}</b>건 외부생 DB</div>${S.schoolUpgraded ? `<div class="stat" title="최근 신청서 기준으로 학교가 바뀐 학생"><b>${S.schoolUpgraded.toLocaleString()}</b>건 학교 자동 갱신</div>` : ''}<div class="stat"><b>${withRegion.toLocaleString()}</b>건 지역 입력됨${S.regionGuessCount ? ` <span class="muted">(학교로 추정 ${S.regionGuessCount.toLocaleString()}건 포함)</span>` : ''}</div>${gCount['미분류']?`<div class="stat warn"><b>${gCount['미분류']}</b>건 학년 미분류</div>`:''}<div class="stat"><b>${S.leads.length.toLocaleString()}</b>건 설명회·입학고사 신청 <span class="muted">(구글시트 자동 연동${S.leadsMeta?.lastSync ? ' · ' + new Date(S.leadsMeta.lastSync).toLocaleString('ko-KR') : ' · 아직 연동 전'})</span></div><div class="stat"><b>${Object.keys(S.optOut).length}</b>건 수신거부 번호 (자동 제외)</div>${S.withdrawnShown ? `<div class="stat"><b>${S.withdrawnShown.toLocaleString()}</b>명 퇴원생 포함</div>` : ''}${S.activeHidden ? `<div class="stat"><b>${S.activeHidden.toLocaleString()}</b>건 재원생이라 제외</div>` : ''}`;
   // 학년
   const gKeys = Object.keys(gCount).sort((a,b)=>(a==='미분류')-(b==='미분류') || (parseGrade(a)??0)-(parseGrade(b)??0));
   $('#eGrades').innerHTML = gKeys.length ? gKeys.map(k=>`<label class="chip ${gradeOff.has(k)?'':'on'}"><input type="checkbox" data-grade="${esc(k)}" ${gradeOff.has(k)?'':'checked'}>${esc(k)} <small>${gCount[k].toLocaleString()}</small></label>`).join('') : '<span class="muted">데이터가 없습니다.</span>';
@@ -994,6 +1011,7 @@ function renderExternalResult(){
   const td = (r, c) => c === VCOL_GRADE ? `<td><span class="grade-now ${extLevel(r)==null?'none':''}">${esc(extGradeKey(r))}</span></td>`
     : c === VCOL_REGION ? `<td>${esc(r._region)}${r._rg ? ' <span class="muted" title="학교 이름으로 추정한 지역">(학교)</span>' : ''}</td>`
     : c === '학년' ? `<td class="dim">${esc(r[c])}</td>`
+    : c === '학교' && r._origSchool ? `<td>${esc(r[c])} <span class="tag auto" title="원래 학교: ${esc(r._origSchool)} → 신청서(${esc(r._schoolFrom)}) 기준으로 자동 갱신">갱신</span></td>`
     : `<td>${esc(r[c])}</td>`;
   $('#eTable').innerHTML = allViewCols().length > 2 ? `<thead><tr><th></th>${cols.map(c=>`<th class="sortable" data-sort="${esc(c)}" title="클릭해서 정렬">${esc(colLabel(c))}${arrow(c)}</th>`).join('')}</tr></thead><tbody>`
     + extView.map((r,i)=>{ const ph = rowPhone(r);
@@ -1087,7 +1105,7 @@ function openExtEdit(r){
   const extra = S.external.cols.filter(c => !std.includes(c) && c !== '학년' && !DROP_COLS.has(c));
   modal(`<h3>외부생 정보 수정</h3>
     <p class="muted">${esc(base['이름'])}${base['ID'] ? ' · ID ' + esc(base['ID']) : ''}${r['설명회'] ? ' · 설명회: ' + esc(r['설명회']) : ''}</p>
-    <div class="efgrid">${field('이름','이름', base['이름'])}${field('__grade','현재 학년', g0, '예) 중2')}${std.slice(1).map(c => field(c, c, base[c])).join('')}${extra.map(c => field(c, c, base[c])).join('')}</div>
+    <div class="efgrid">${field('이름','이름', base['이름'])}${field('__grade','현재 학년', g0, '예) 중2')}${std.slice(1).map(c => field(c, c, c === '학교' ? r['학교'] : base[c])).join('')}${extra.map(c => field(c, c, base[c])).join('')}</div>
     <div class="row" style="justify-content:space-between;margin-top:16px">
       <button class="btn danger" id="efDel">이 학생 DB에서 삭제</button>
       <div class="row"><button class="btn" onclick="closeModal()">취소</button><button class="btn primary" id="efSave">저장</button></div>
