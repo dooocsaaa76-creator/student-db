@@ -32,7 +32,7 @@ async function loadAll(){
     S.logs = d.logs; S.optOut = d.optOut || {};
     if (extLoaded) setExternal(await Store.loadExternal());
     S.settings = Object.assign({extPromote:true}, d.meta.settings);
-    S.lastRoster = d.meta.lastRoster || null; S.lastBackup = d.meta.lastBackup || null; S.schoolRegions = d.meta.schoolRegions || {};
+    S.lastRoster = d.meta.lastRoster || null; S.lastBackup = d.meta.lastBackup || null; S.schoolRegions = d.meta.schoolRegions || {}; S.samePairs = d.meta.samePairs || {};
     renderAll(); setStatus('최신 데이터 ' + new Date().toLocaleTimeString('ko-KR'));
   } catch(e){ console.error(e); alert('데이터를 불러오지 못했습니다.\n' + e.message); }
   finally { busy(''); }
@@ -452,7 +452,7 @@ function renderWithdrawn(){
   $('#wCount').textContent = `${list.length}명 표시`;
   $('#wTable').innerHTML = `<thead><tr><th>ID</th><th>이름</th><th>현재 학년</th><th>퇴원 당시</th><th>학교</th><th>지역</th><th>클래스</th><th>교사</th><th>학부모 연락처</th><th>학생 연락처</th><th>메모</th><th title="명단에서 빠진 배치생 리스트를 올린 달">퇴원 시기</th><th></th></tr></thead><tbody>`
     + (list.length ? list.map(r=>{ const cg = curGradeOf(r), auto = r.gLevel!=null && cg !== (r.withdrawGrade||r.grade);
-      return `<tr><td>${esc(r.id)}</td><td><b>${esc(r.name)}</b>${optBadge(r)}</td><td><span class="grade-now ${r.gLevel==null?'none':''}" title="${r.gLevel==null?'학년 표기를 인식하지 못해 자동 진급되지 않습니다':''}">${esc(cg)}</span></td><td class="muted">${esc(r.withdrawGrade||r.grade)}</td><td>${esc(r.school)}</td>${regionCell(r,'withdrawn')}${clsCell(r)}${tchCell(r)}${contactCells(r,'withdrawn')}<td>${esc((r.withdrawnAt||'').slice(0,7))}</td><td><button class="btn sm" data-wedit="${esc(r.id)}">수정</button> <button class="btn sm danger" data-del="${esc(r.id)}">삭제</button></td></tr>`; }).join('')
+      return `<tr><td>${esc(r.id)}</td><td><b>${esc(r.name)}</b>${optBadge(r)}</td><td><span class="grade-now ${r.gLevel==null?'none':''}" title="${r.gLevel==null?'학년 표기를 인식하지 못해 자동 진급되지 않습니다':''}">${esc(cg)}</span></td><td class="muted">${esc(r.withdrawGrade||r.grade)}</td><td>${esc(r.school)}${schoolMismatch(r.school, nowLevel(r.gLevel, r.gYear)) ? ' <span class="tag warn-tag" title="퇴원 당시 학교입니다. 지금 학년과 학교급이 달라 진학한 학교 확인이 필요합니다. [수정]으로 고칠 수 있습니다">학교 확인</span>' : ''}</td>${regionCell(r,'withdrawn')}${clsCell(r)}${tchCell(r)}${contactCells(r,'withdrawn')}<td>${esc((r.withdrawnAt||'').slice(0,7))}</td><td><button class="btn sm" data-wedit="${esc(r.id)}">수정</button> <button class="btn sm danger" data-del="${esc(r.id)}">삭제</button></td></tr>`; }).join('')
        : `<tr><td colspan="13" class="muted" style="text-align:center;padding:30px">퇴원생이 없습니다. 새 배치생 리스트를 올렸을 때 명단에서 빠진 학생이 이곳으로 이동합니다.</td></tr>`) + '</tbody>';
 }
 $('#aTable').addEventListener('click', e => {
@@ -619,25 +619,31 @@ function rebuildExt(){
   };
   let activeHidden = 0;
   const rows = [];
+  const sameByTarget = new Map(), sameByLead = new Map();
+  Object.entries(S.samePairs || {}).forEach(([key, v]) => { if (v !== 'same') return; const [lk, tk] = key.split('>'); sameByTarget.set(tk, lk); sameByLead.set(lk, tk); });
   for (const r of S.external.rows) {
-    const k = norm(r['이름']) + '|' + rowPhone(r), l = merged[k];
-    if (l) delete merged[k];
+    const k = norm(r['이름']) + '|' + rowPhone(r);
+    let l = merged[k], lk = k;
+    if (!l && sameByTarget.has(r._key) && merged[sameByTarget.get(r._key)]) { lk = sameByTarget.get(r._key); l = merged[lk]; }
+    if (l) delete merged[lk];
     const hit = findSt(r);
     if (hit && hit.kind === '재원') { activeHidden++; continue; }        // 재원생은 외부생 DB에서 제외
     let x = l ? {...r, '설명회': l['설명회'], '신청일': l['신청일'], _base: r} : r;
     if (hit) { if (x === r) x = {...r, _base: r}; asWithdrawn(x, hit.st); }
     // 최근 신청서의 학교가 현재 학년에 맞으면 학교 갱신 (신청서를 웹에서 고친 학교가 있으면 그 값)
     if (l) { const le = (S.leadEdits || {})[leadId(l)]; upgradeSchool(x, (le && le.school) || l['학교'], l['신청일'], hit && hit.kind === '퇴원' ? hit.st : null); }
+    if (l && lk !== k) x._sameMerged = lk + '>' + r._key;
     rows.push(x);
   }
   // 설명회 신청자 웹 보정값 (구글시트 원본은 그대로, 동기화돼도 유지)
   const leads = [];
   for (const l of Object.values(merged)) {
-    const e = (S.leadEdits || {})[leadId(l)], hit = findSt(l);
+    const lkey = norm(l['이름']) + '|' + l._ph, tgt = sameByLead.get(lkey) || '';
+    const e = (S.leadEdits || {})[leadId(l)], hit = findSt(l) || (tgt.startsWith('wd:') && S.withdrawn[tgt.slice(3)] ? {kind: '퇴원', st: S.withdrawn[tgt.slice(3)]} : null);
     if (hit && hit.kind === '재원') { activeHidden++; continue; }
     if (!e && !hit) { leads.push(l); continue; }
     const x = {...l};
-    if (hit) { asWithdrawn(x, hit.st); upgradeSchool(x, l['학교'], l['신청일'], hit.st); }
+    if (hit) { asWithdrawn(x, hit.st); upgradeSchool(x, l['학교'], l['신청일'], hit.st); if (tgt.startsWith('wd:')) x._sameMerged = lkey + '>' + tgt; }
     if (!e) { leads.push(x); continue; }
     x._edited = true;
     if (e.grade) { x['학년'] = e.grade + ' (웹 수정)'; x._lv = e._lv; x._yr = e._yr; }
@@ -656,10 +662,85 @@ function rebuildExt(){
   });
   EXT_ALL = [...rows, ...leads, ...wdRows];
   S.activeHidden = activeHidden; S.withdrawnShown = wdUsed.size + wdRows.length;
+  markSameAndSiblings();
   S.schoolUpgraded = EXT_ALL.filter(r => r._origSchool).length;
   inferRegionsBySchool();
   if (regionIsDefault) regionSel = defaultRegionSel();
 }
+// 같은 연락처 안에서:
+//  · 같은 학생 후보 = 신청서 ↔ 다른 자료, 성·현재 학년이 같고 이름 표기만 다름 (쌍둥이일 수 있어 자동으로 합치지 않고 결정받음)
+//  · 형제 = 그 밖에 이름이 다른 학생
+const rowKeyOf = r => r._lead ? norm(r['이름']) + '|' + r._ph : r._wdOnly ? 'wd:' + r._wd : r._key;
+const pairKey = (a, b) => { const L = a._lead ? a : b, T = a._lead ? b : a; return rowKeyOf(L) + '>' + rowKeyOf(T); };
+function markSameAndSiblings(){
+  const byPh = new Map();
+  EXT_ALL.forEach(r => { delete r._sameCand; delete r._sibs; const p = rowPhone(r); if (!p) return; if (!byPh.has(p)) byPh.set(p, []); byPh.get(p).push(r); });
+  let cnt = 0;
+  for (const grp of byPh.values()) {
+    if (grp.length < 2) continue;
+    for (const a of grp) {
+      const others = grp.filter(b => b !== a && norm(b['이름']) !== norm(a['이름']));
+      const cands = others.filter(b => !!a._lead !== !!b._lead && String(a['이름'] || '')[0] === String(b['이름'] || '')[0]
+        && extLevel(a) != null && extLevel(a) === extLevel(b) && !(S.samePairs || {})[pairKey(a, b)]);
+      if (cands.length) { a._sameCand = cands; cnt++; }
+      const sibs = others.filter(b => !cands.includes(b));
+      if (sibs.length) a._sibs = uniq(sibs.map(b => `${b['이름']}(${extGradeKey(b)})`));
+    }
+  }
+  S.sameCandCount = cnt;
+}
+async function decideSame(r){
+  const c = r._sameCand || [];
+  const line = x => `<b>${esc(x['이름'])}</b> · ${esc(x['학교'] || '학교 없음')} · ${esc(extGradeKey(x))} · ${esc(x._lead ? '신청서 ' + (x['신청일'] || '') : x._wdOnly ? '퇴원생' : '외부생 DB')}`;
+  modal(`<h3>같은 학생인가요?</h3>
+    <p class="muted">연락처 ${esc(r['학부모 연락처'] || fmtPhone(rowPhone(r)))} · 성과 현재 학년이 같고 이름만 다르게 적혀 있습니다.</p>
+    <ul style="line-height:2">${[r, ...c].map(x => `<li>${line(x)}</li>`).join('')}</ul>
+    <p class="muted">같은 학생이면 신청 내역을 기존 줄에 합쳐 한 줄로 보여줍니다. 쌍둥이·형제면 [다른 학생]을 누르세요. 결정은 저장되어 다음에도 유지됩니다.</p>
+    <div class="row" style="justify-content:flex-end"><button class="btn" onclick="closeModal()">나중에</button>
+      <button class="btn" id="sameNo">다른 학생</button><button class="btn primary" id="sameYes">같은 학생으로 합치기</button></div>`);
+  const save = async v => {
+    const pairs = {...(S.samePairs || {})};
+    c.forEach(b => { pairs[pairKey(r, b)] = v; });
+    await run('저장 중…', () => Store.saveMeta({ samePairs: pairs }));
+    S.samePairs = pairs; log('같은 학생 결정', '', `${r['이름']} ↔ ${c.map(b => b['이름']).join(', ')}: ${v === 'same' ? '같은 학생' : '다른 학생'}`);
+    closeModal(); rebuildExt(); renderExternal();
+  };
+  $('#sameYes').onclick = () => save('same');
+  $('#sameNo').onclick = () => save('diff');
+}
+async function undoSame(r){
+  if (!confirm(`${r['이름']} 줄의 '같은 학생으로 합치기'를 취소할까요?\n다시 두 줄로 나뉘고 '같은 학생?' 표시가 다시 나옵니다.`)) return;
+  const pairs = {...(S.samePairs || {})}; delete pairs[r._sameMerged];
+  await run('저장 중…', () => Store.saveMeta({ samePairs: pairs }));
+  S.samePairs = pairs; rebuildExt(); renderExternal();
+}
+
+// 4) 연락처 하나로 모든 기록 보기 (업로드 자료 · 신청서 · 재원/퇴원 · 수신거부), 날짜순
+function showHistory(r){
+  const ph = rowPhone(r); if (!ph) return alert('연락처가 없습니다.');
+  const ev = [];
+  S.external.rows.filter(x => rowPhone(x) === ph).forEach(x => ev.push({ d: x._edited || '', when: x._yr ? x._yr + '학년도 자료' : '', what: '외부생 DB (' + (x._src || '업로드') + ')', name: x['이름'], school: x['학교'], grade: x['학년'], note: x['메모'] || '' }));
+  (S.leads || []).forEach(x => { const e = (S.leadEdits || {})[leadId(x)] || {}; if ((e.phone ? digits(e.phone) : x._ph) !== ph) return;
+    ev.push({ d: x['신청일'] || '', when: x['신청일'] || '', what: String(x['상태'] || '신청').replace(/ 신청$/, '') + ' 신청: ' + String(x._src || '').split(':').slice(1).join(':'), name: x['이름'], school: e.school || x['학교'], grade: x['학년'], note: e.memo || '' }); });
+  [['재원생', S.active], ['퇴원생', S.withdrawn]].forEach(([kind, obj]) => Object.values(obj).forEach(st => {
+    if (![st.parentPhone, st.studentPhone].map(digits).includes(ph)) return;
+    ev.push({ d: st.firstSeen || '', when: st.firstSeen || '', what: '재원 등록', name: st.name, school: st.school, grade: curGradeOf(st), note: (st.classes || []).map(c => c.name).join(', ') });
+    (st.history || []).forEach(h => ev.push({ d: h.slice(0, 10), when: h.slice(0, 10), what: h.slice(11), name: st.name, school: '', grade: '', note: '' }));
+    ev.push({ d: '~', when: '현재', what: kind, name: st.name, school: st.school, grade: curGradeOf(st), note: kind === '퇴원생' ? '퇴원 ' + (st.withdrawnAt || '').slice(0, 7) : '' });
+  }));
+  if (S.optOut[ph]) ev.push({ d: S.optOut[ph].at || '', when: S.optOut[ph].at || '', what: '수신거부 등록', name: S.optOut[ph].name, school: '', grade: '', note: S.optOut[ph].memo || '' });
+  ev.sort((a, b) => (b.d === '~') - (a.d === '~') || ko(b.d, a.d));
+  modal(`<h3>연락처 기록: ${esc(fmtPhone(ph))}</h3>
+    <div class="tablewrap" style="max-height:60vh"><table class="pv"><thead><tr><th>날짜</th><th>내용</th><th>이름</th><th>학교</th><th>학년</th><th>비고</th></tr></thead><tbody>
+    ${ev.map(x => `<tr><td>${esc(x.when)}</td><td>${esc(x.what)}</td><td>${esc(x.name)}</td><td>${esc(x.school)}</td><td>${esc(x.grade)}</td><td class="muted" style="white-space:normal">${esc(x.note)}</td></tr>`).join('') || '<tr><td colspan="6">기록이 없습니다.</td></tr>'}
+    </tbody></table></div>
+    <p class="muted">업로드 자료는 정확한 날짜가 없어 '몇 학년도 자료'로 표시합니다.</p>
+    <div class="row" style="justify-content:flex-end;margin-top:10px"><button class="btn" onclick="closeModal()">닫기</button></div>`);
+}
+
+// 5) 학교와 지금 학년의 학교급이 안 맞음 (퇴원 뒤 진학 등)
+const schoolMismatch = (school, lv) => { const a = schoolBand(school), b = lvSchoolBand(lv); return !!(a && b && a !== b); };
+
 function setRowRegion(x, region){ const [sd, gu] = region.split(' '); x._region = region; x['시도'] = sd; if (gu) x['시군구'] = gu; }
 // 학교 이름 정규화: 서원초등학교/서원초 → 서원초, 동덕여자중학교/동덕여중 → 동덕여중
 // 같은 학생인데 학교가 다를 때: 최근 신청서의 학교가 현재 학년의 학교급(초·중·고)에 맞으면 그 학교로 갱신
@@ -905,6 +986,8 @@ function filteredExternal(){
     if (terms.length && !terms.some(q => hitTerm(r, q))) return false;
     if (src==="upload" && (r._lead || r._wdOnly)) return false;
     if (src==="wd" && !r._wd) return false;
+    if (src==="upgraded" && !r._origSchool) return false;
+    if (src==="same" && !r._sameCand) return false;
     if (src==="lead" && !r["설명회"]) return false;
     if (src==="leadNew" && !(r._lead && !r._inDB)) return false;     // 신청자 중 외부생·재원·퇴원 DB 어디에도 없는 사람
     if (gradeOff.has(extGradeKey(r))) return false;
@@ -924,7 +1007,7 @@ function renderExternal(){
   const gCount = {}; rows.forEach(r => { const k = extGradeKey(r); gCount[k] = (gCount[k]||0)+1; });
   const rCount = {}; rows.forEach(r => { const k = r._region || '__none'; rCount[k] = (rCount[k]||0)+1; });
   const withRegion = rows.length - (rCount.__none||0);
-  $('#eStats').innerHTML = !extLoaded ? '' : `<div class="stat"><b>${rows.length.toLocaleString()}</b>건 외부생 DB</div>${S.schoolUpgraded ? `<div class="stat" title="최근 신청서 기준으로 학교가 바뀐 학생"><b>${S.schoolUpgraded.toLocaleString()}</b>건 학교 자동 갱신</div>` : ''}<div class="stat"><b>${withRegion.toLocaleString()}</b>건 지역 입력됨${S.regionGuessCount ? ` <span class="muted">(학교로 추정 ${S.regionGuessCount.toLocaleString()}건 포함)</span>` : ''}</div>${gCount['미분류']?`<div class="stat warn"><b>${gCount['미분류']}</b>건 학년 미분류</div>`:''}<div class="stat"><b>${S.leads.length.toLocaleString()}</b>건 설명회·입학고사 신청 <span class="muted">(구글시트 자동 연동${S.leadsMeta?.lastSync ? ' · ' + new Date(S.leadsMeta.lastSync).toLocaleString('ko-KR') : ' · 아직 연동 전'})</span></div><div class="stat"><b>${Object.keys(S.optOut).length}</b>건 수신거부 번호 (자동 제외)</div>${S.withdrawnShown ? `<div class="stat"><b>${S.withdrawnShown.toLocaleString()}</b>명 퇴원생 포함</div>` : ''}${S.activeHidden ? `<div class="stat"><b>${S.activeHidden.toLocaleString()}</b>건 재원생이라 제외</div>` : ''}`;
+  $('#eStats').innerHTML = !extLoaded ? '' : `<div class="stat"><b>${rows.length.toLocaleString()}</b>건 외부생 DB</div>${S.schoolUpgraded ? `<div class="stat" title="최근 신청서 기준으로 학교가 바뀐 학생"><b>${S.schoolUpgraded.toLocaleString()}</b>건 학교 자동 갱신</div>` : ''}${S.sameCandCount ? `<div class="stat warn" title="출처 선택에서 '같은 학생 확인 필요'로 모아 볼 수 있습니다"><b>${S.sameCandCount.toLocaleString()}</b>건 같은 학생 확인 필요</div>` : ''}<div class="stat"><b>${withRegion.toLocaleString()}</b>건 지역 입력됨${S.regionGuessCount ? ` <span class="muted">(학교로 추정 ${S.regionGuessCount.toLocaleString()}건 포함)</span>` : ''}</div>${gCount['미분류']?`<div class="stat warn"><b>${gCount['미분류']}</b>건 학년 미분류</div>`:''}<div class="stat"><b>${S.leads.length.toLocaleString()}</b>건 설명회·입학고사 신청 <span class="muted">(구글시트 자동 연동${S.leadsMeta?.lastSync ? ' · ' + new Date(S.leadsMeta.lastSync).toLocaleString('ko-KR') : ' · 아직 연동 전'})</span></div><div class="stat"><b>${Object.keys(S.optOut).length}</b>건 수신거부 번호 (자동 제외)</div>${S.withdrawnShown ? `<div class="stat"><b>${S.withdrawnShown.toLocaleString()}</b>명 퇴원생 포함</div>` : ''}${S.activeHidden ? `<div class="stat"><b>${S.activeHidden.toLocaleString()}</b>건 재원생이라 제외</div>` : ''}`;
   // 학년
   const gKeys = Object.keys(gCount).sort((a,b)=>(a==='미분류')-(b==='미분류') || (parseGrade(a)??0)-(parseGrade(b)??0));
   $('#eGrades').innerHTML = gKeys.length ? gKeys.map(k=>`<label class="chip ${gradeOff.has(k)?'':'on'}"><input type="checkbox" data-grade="${esc(k)}" ${gradeOff.has(k)?'':'checked'}>${esc(k)} <small>${gCount[k].toLocaleString()}</small></label>`).join('') : '<span class="muted">데이터가 없습니다.</span>';
@@ -1008,14 +1091,16 @@ function renderExternalResult(){
   const cols = viewCols();
   extView = sortExt(list).slice(0,200);
   const arrow = c => extSort && extSort.col === c ? (extSort.dir > 0 ? ' ▲' : ' ▼') : '';
-  const td = (r, c) => c === VCOL_GRADE ? `<td><span class="grade-now ${extLevel(r)==null?'none':''}">${esc(extGradeKey(r))}</span></td>`
+  const td = (r, c, i) => c === VCOL_GRADE ? `<td><span class="grade-now ${extLevel(r)==null?'none':''}">${esc(extGradeKey(r))}</span></td>`
     : c === VCOL_REGION ? `<td>${esc(r._region)}${r._rg ? ' <span class="muted" title="학교 이름으로 추정한 지역">(학교)</span>' : ''}</td>`
     : c === '학년' ? `<td class="dim">${esc(r[c])}</td>`
+    : c === '이름' ? `<td>${esc(r[c])}${r._sameCand ? ` <span class="tag warn-tag clickable" data-same="${i}" title="같은 연락처에 이름만 다른 같은 학년 학생이 있습니다. 눌러서 결정">같은 학생?</span>` : ''}${r._sameMerged ? ` <span class="tag clickable" data-unsame="${i}" title="이름이 다른 신청서를 같은 학생으로 합침 (눌러서 취소)">합침</span>` : ''}${r._sibs ? ` <span class="tag" title="같은 연락처: ${esc(r._sibs.join(', '))}">형제</span>` : ''}</td>`
+    : c === '학교' && !r._origSchool && r._wd && schoolMismatch(r[c], extLevel(r)) ? `<td>${esc(r[c])} <span class="tag warn-tag" title="퇴원 당시 학교입니다. 지금 학년(${esc(extGradeKey(r))})과 학교급이 달라 진학한 학교 확인이 필요합니다">학교 확인</span></td>`
     : c === '학교' && r._origSchool ? `<td>${esc(r[c])} <span class="tag auto" title="원래 학교: ${esc(r._origSchool)} → 신청서(${esc(r._schoolFrom)}) 기준으로 자동 갱신">갱신</span></td>`
     : `<td>${esc(r[c])}</td>`;
   $('#eTable').innerHTML = allViewCols().length > 2 ? `<thead><tr><th></th>${cols.map(c=>`<th class="sortable" data-sort="${esc(c)}" title="클릭해서 정렬">${esc(colLabel(c))}${arrow(c)}</th>`).join('')}</tr></thead><tbody>`
     + extView.map((r,i)=>{ const ph = rowPhone(r);
-        return `<tr><td><button class="btn sm" data-edit="${i}">수정</button> ${ph?`<button class="btn sm" data-optout="${esc(ph)}" data-oname="${esc(r['이름']||'')}">수신거부</button>`:''}${r._edited?' <span class="tag auto">수정됨</span>':''}</td>${cols.map(c => td(r, c)).join('')}</tr>`; }).join('') + '</tbody>' : '';
+        return `<tr><td><button class="btn sm" data-edit="${i}">수정</button> ${ph?`<button class="btn sm" data-optout="${esc(ph)}" data-oname="${esc(r['이름']||'')}">수신거부</button>`:''}${r._edited?' <span class="tag auto">수정됨</span>':''} <button class="btn sm" data-hist="${i}" title="이 연락처의 모든 기록">기록</button></td>${cols.map(c => td(r, c, i)).join('')}</tr>`; }).join('') + '</tbody>' : '';
 }
 document.addEventListener('change', e => {
   const el = e.target;
@@ -1041,6 +1126,9 @@ $('#eTable').addEventListener('click', e => {
   const th = e.target.closest('th[data-sort]');
   if (th) { const c = th.dataset.sort; extSort = !extSort || extSort.col !== c ? {col:c, dir:1} : extSort.dir > 0 ? {col:c, dir:-1} : null; return renderExternalResult(); }
   if (e.target.dataset && e.target.dataset.edit != null) return openExtEdit(extView[+e.target.dataset.edit]);
+  if (e.target.dataset && e.target.dataset.hist != null) return showHistory(extView[+e.target.dataset.hist]);
+  if (e.target.dataset && e.target.dataset.same != null) return decideSame(extView[+e.target.dataset.same]);
+  if (e.target.dataset && e.target.dataset.unsame != null) return undoSame(extView[+e.target.dataset.unsame]);
   const ph = e.target.dataset && e.target.dataset.optout; if (!ph) return;
   addOptOut([{phone:ph, name:e.target.dataset.oname}], '외부생 DB에서 등록');
 });

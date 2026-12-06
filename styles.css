@@ -115,3 +115,7 @@ td.dim{color:var(--muted)}
 .alert.danger-box{background:#fdecec;color:var(--danger);border:1px solid #f5c2c2}
 .alert.danger-box ul{margin:6px 0;padding-left:20px}
 .btn:disabled{opacity:.45;cursor:not-allowed}
+
+/* 같은 학생?·학교 확인 표시 */
+.tag.warn-tag{background:var(--warn-weak);color:var(--warn)}
+.tag.clickable{cursor:pointer;text-decoration:underline dotted}
